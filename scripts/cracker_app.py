@@ -662,15 +662,24 @@ def ambiguity_note(L: int, candidates) -> str:
 # --- END COPIED FROM find_map_key.py ---
 
 
+# How many keys the app is willing to show. Deliberately overridden *here*, outside the
+# markers, rather than edited in the copied block above: anything inside those markers
+# is rewritten by sync_cracker_app.py the next time the reference changes.
+# One row of components is built per key, so this is not free -- each row costs four
+# components whether or not it ends up visible.
+MAX_REPORTED = 10
+
+
 # --------------------------------------------------------------------------- #
 # driver
 # --------------------------------------------------------------------------- #
 
-def crack(ct: bytes, width: int) -> list[str]:
+def crack(ct: bytes, width: int) -> tuple[list[str], int]:
     """Recover the key(s) for one ciphertext. Mirrors find_map_key's pipeline.
 
-    Returns the key hexes, best first -- ordered by how plausible a map each produces.
-    Empty when nothing satisfies the structural checks.
+    Returns (keys, total found). The list is capped at MAX_REPORTED but the count is
+    everything that passed, so the UI can say how many were found rather than how many
+    it happens to be showing. Both are empty/zero when nothing satisfies the checks.
     """
     n_cells = len(ct) // CELL
     pairs = neighbour_pairs(cell_geometry(width, n_cells))
@@ -742,9 +751,9 @@ def crack(ct: bytes, width: int) -> list[str]:
             assert decrypt(ct, pk, 2 * cs) == plain, "key hex does not reproduce the plaintext"
 
             out.append(key_hex)
-        return out
+        return out, len(ranked)
 
-    return []
+    return [], 0
 
 
 # --------------------------------------------------------------------------- #
@@ -821,10 +830,15 @@ def resolve_input(map_id: str, encrypted: str):
 
 
 def run(map_id: str, encrypted: str):
-    """Gradio callback. Returns a status line, the data box, and one row per key.
+    """Gradio callback, a generator so the fetched data appears before the search.
 
-    The rows are built up front -- Gradio needs a fixed set of components -- so the
-    return is always MAX_REPORTED rows, with the unused ones hidden.
+    Yields a status line, the data box, and one row per key. It yields twice on a real
+    run: once as soon as the ciphertext is in hand, so the hex shows up immediately,
+    and again when the search finishes -- which on a key length that is a multiple of
+    10 can be a minute or two later.
+
+    The rows are built up front, since Gradio needs a fixed set of components, so every
+    yield carries all MAX_REPORTED rows with the unused ones hidden.
     """
     def render(status, keys=(), viewer_id=None, fetched=None):
         # `gr.update()` with no arguments leaves the data box untouched, so a failed
@@ -845,32 +859,61 @@ def run(map_id: str, encrypted: str):
     try:
         ct, width, resolved_id, fetched = resolve_input(map_id, encrypted)
     except ValueError as exc:
-        return render(f"**{exc}**")
+        yield render(f"**{exc}**")
+        return
 
     if len(ct) < 4 * CELL:
-        return render(
+        yield render(
             f"**Only {len(ct)} bytes of data, far too little to work with.**",
             fetched=fetched,
         )
+        return
+
+    # First paint: show the data now, and clear any keys left over from a previous run
+    # so nothing stale sits next to a fresh search.
+    n_cells = len(ct) // CELL
+    yield render(
+        f"Got {len(ct)} bytes ({n_cells} cells). Searching for the key, "
+        "which can take a minute or two...",
+        fetched=fetched,
+    )
 
     try:
-        keys = crack(ct, width)
+        keys, total = crack(ct, width)
     except Exception as exc:  # noqa: BLE001 - surface anything unexpected in the UI
-        return render(f"**{type(exc).__name__}: {exc}**", fetched=fetched)
+        yield render(f"**{type(exc).__name__}: {exc}**", fetched=fetched)
+        return
 
     if not keys:
-        return render(
+        yield render(
             "**No key found.** Nothing satisfied the structural checks.", fetched=fetched
         )
+        return
 
-    if len(keys) == 1:
+    if total == 1:
         status = "Found 1 key."
     else:
-        status = (
-            f"Found {len(keys)} possible keys -- more than one satisfies every check. "
-            "They are ordered best first; view them to pick."
-        )
-    return render(status, keys, resolved_id, fetched)
+        # `total` counts everything that passed, `keys` only what fits on screen. The
+        # search itself stops collecting at MAX_SOLUTIONS, so at that ceiling the real
+        # figure is a lower bound rather than an exact count.
+        counted = f"at least {total}" if total >= MAX_SOLUTIONS else str(total)
+        status = f"Found {counted} possible keys. "
+        if total > len(keys):
+            status += (
+                f"They are ordered best first; showing the first {len(keys)}. "
+                "Visualize them to pick."
+            )
+        else:
+            status += "They are ordered best first; visualize them to pick."
+    yield render(status, keys, resolved_id, fetched)
+
+
+def lock_crack_button():
+    return gr.update(value="Cracking...", interactive=False)
+
+
+def unlock_crack_button():
+    return gr.update(value="Crack", interactive=True)
 
 
 def build_app():
@@ -916,8 +959,15 @@ def build_app():
         # `encrypted` is both an input and an output: a fetched map writes its data back
         # into the box so you can see, copy or tweak what was actually cracked.
         outputs = [status, encrypted, *rows]
+
+        # The button is locked by its own tiny event rather than inside run(), so it
+        # greys out the instant you click instead of waiting on the map fetch. The
+        # unlock is chained with .then(), which runs whether or not the search
+        # succeeded, so a failure cannot leave the button stuck on "Cracking...".
         for trigger in (crack_button.click, encrypted.submit, map_id.submit):
-            trigger(run, inputs=[map_id, encrypted], outputs=outputs)
+            trigger(lock_crack_button, outputs=[crack_button]).then(
+                run, inputs=[map_id, encrypted], outputs=outputs
+            ).then(unlock_crack_button, outputs=[crack_button])
     return app
 
 
