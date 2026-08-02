@@ -35,6 +35,12 @@ import gradio as gr
 MAP_JSON_URL = "https://pub-0a42c3f1a95b4c198465b01a7deba67e.r2.dev/maps/{map_id}.json"
 FETCH_TIMEOUT = 20
 USER_AGENT = "Mozilla/5.0 (compatible; noxine-map-key-cracker)"
+CSS = """
+.gradio-container {
+    overflow-y: auto !important;
+    max-height: 100vh;
+}
+"""
 
 # Sprite ids that have a json in resources/sprites/{g,o}, as zlib-compressed bitsets:
 # bit n of the decompressed blob is set when id n exists. 624 ground ids (1..635) and
@@ -917,7 +923,7 @@ def unlock_crack_button():
 
 
 def build_app():
-    with gr.Blocks(title="Dofus Retro map key cracker") as app:
+    with gr.Blocks(title="Dofus Retro map key cracker", css=CSS) as app:
         gr.Markdown(
             "# Dofus Retro Maps Key Cracker\n"
             "Give a **map ID** (encrypted data is fetched for that map) OR "
